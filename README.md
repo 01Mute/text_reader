@@ -7,6 +7,29 @@
 
 ## 빠른 실행
 
+작품 메타데이터부터 만들기:
+
+```powershell
+python -m manga_reviewer.ingest init-work `
+  --work-id work_001 `
+  --title "작품명" `
+  --source data_raw/manga/work_001/source.pdf `
+  --language ja `
+  --reading-direction right_to_left `
+  --rights-status personal_research_only `
+  --allowed-use private `
+  --character "캐릭터 A" `
+  --character "캐릭터 B"
+```
+
+이 명령은 아직 페이지 추출을 하지 않고, 아래 파일과 폴더를 준비합니다.
+
+```text
+data_processed/manga/work_001/work_manifest.json
+data_processed/manga/works.jsonl
+characters/work_001/characters.jsonl
+```
+
 데모 데이터로 실행:
 
 ```powershell
@@ -59,4 +82,3 @@ python -m manga_reviewer.server `
 ```powershell
 python -m unittest discover -s tests
 ```
-

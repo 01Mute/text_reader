@@ -5,14 +5,13 @@ __pycache__/
 .venv/
 venv/
 .env
-
+.gitignore
 # Local source material and generated review data
 data_raw/
 data_processed/
 datasets/
 exports/
 examples/manga_review_demo/manga_dialogues_verified.jsonl
-docs/
 *.epub
 *.pdf
 *.cbz
