@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .ingest import read_manifest, validate_work_id
 from .storage import MangaReviewStore, ReviewConfig, resolve_under_root, summarize_by_character
 
 
@@ -51,6 +52,56 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/characters":
+            try:
+                payload = self._read_json_body()
+                created = self.server.store.create_character(payload)
+            except ValueError as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"character": created}, status=HTTPStatus.CREATED)
+            return
+        if parsed.path.startswith("/api/characters/"):
+            character_id = unquote(parsed.path.removeprefix("/api/characters/"))
+            try:
+                payload = self._read_json_body()
+                updated = self.server.store.update_character(character_id, payload)
+            except KeyError:
+                self._send_error(HTTPStatus.NOT_FOUND, "character not found")
+                return
+            except ValueError as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"character": updated})
+            return
+        if parsed.path == "/api/character-positions":
+            try:
+                payload = self._read_json_body()
+                created = self.server.store.create_character_position(payload)
+            except ValueError as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"character_position": created}, status=HTTPStatus.CREATED)
+            return
+        if parsed.path == "/api/infer-speakers":
+            try:
+                payload = self._read_json_body()
+                page_id = payload.get("page_id")
+                updated = self.server.store.infer_speakers(str(page_id) if page_id else None)
+            except ValueError as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"dialogues": updated})
+            return
+        if parsed.path == "/api/dialogues":
+            try:
+                payload = self._read_json_body()
+                created = self.server.store.create_dialogue(payload)
+            except ValueError as exc:
+                self._send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            self._send_json({"dialogue": created}, status=HTTPStatus.CREATED)
+            return
         if parsed.path.startswith("/api/dialogues/"):
             dialogue_id = unquote(parsed.path.removeprefix("/api/dialogues/"))
             try:
@@ -142,6 +193,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8787, type=int)
     parser.add_argument("--demo", action="store_true", help="Run with the bundled demo data.")
+    source_selector = parser.add_mutually_exclusive_group()
+    source_selector.add_argument("--work-id", help="Existing work id created with ingest init-work.")
+    source_selector.add_argument("--manifest", help="Path to an existing work_manifest.json.")
     parser.add_argument("--pages", help="Path to manga_pages.jsonl.")
     parser.add_argument("--candidates", help="Path to manga_dialogue_candidates.jsonl.")
     parser.add_argument("--characters", help="Path to characters.json or characters.jsonl.")
@@ -159,10 +213,29 @@ def config_from_args(args: argparse.Namespace) -> ReviewConfig:
             DEMO_DIR / "manga_dialogues_verified.jsonl",
         )
 
+    if args.work_id or args.manifest:
+        manifest_path = manifest_path_from_args(args)
+        manifest = read_manifest(manifest_path)
+        paths = manifest["paths"]
+        return ReviewConfig.from_paths(
+            ROOT,
+            paths["pages"],
+            paths["dialogue_candidates"],
+            paths.get("characters"),
+            paths["dialogues_verified"],
+        )
+
     if not args.pages or not args.candidates or not args.verified:
-        raise SystemExit("--pages, --candidates, and --verified are required unless --demo is used")
+        raise SystemExit("--pages, --candidates, and --verified are required unless --demo, --work-id, or --manifest is used")
 
     return ReviewConfig.from_paths(ROOT, args.pages, args.candidates, args.characters, args.verified)
+
+
+def manifest_path_from_args(args: argparse.Namespace) -> Path:
+    if args.manifest:
+        return resolve_under_root(ROOT, args.manifest)
+    work_id = validate_work_id(args.work_id)
+    return resolve_under_root(ROOT, Path("data_processed") / "manga" / work_id / "work_manifest.json")
 
 
 def main() -> None:
@@ -184,4 +257,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

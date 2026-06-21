@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .page_extractors import extract_pages
+from .page_extractors.common import IMAGE_EXTENSIONS
 from .storage import JsonObject, read_jsonl, resolve_under_root, write_jsonl_atomic
 
 
@@ -17,7 +19,6 @@ LANGUAGES = ("ja", "ko", "en", "mixed", "unknown")
 RIGHTS_STATUSES = ("unknown", "personal_research_only", "licensed", "original", "blocked")
 ALLOWED_USES = ("private", "internal", "public_noncommercial", "commercial")
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 DOCUMENT_EXTENSIONS = {".pdf", ".epub"}
 ARCHIVE_EXTENSIONS = {".cbz", ".zip"}
 SUPPORTED_FILE_EXTENSIONS = IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | ARCHIVE_EXTENSIONS
@@ -228,6 +229,38 @@ def init_work(args: argparse.Namespace) -> JsonObject:
     return manifest
 
 
+def extract_work_pages(args: argparse.Namespace) -> list[JsonObject]:
+    root = ROOT
+    manifest_path = manifest_path_from_args(root, args)
+    manifest = read_manifest(manifest_path)
+    pages = extract_pages(
+        root=root,
+        manifest=manifest,
+        pdftoppm=args.pdftoppm,
+        dpi=args.dpi,
+        force=args.force,
+    )
+    pages_path = resolve_under_root(root, manifest["paths"]["pages"])
+    write_jsonl_atomic(pages_path, pages)
+    update_manifest_after_page_extraction(manifest_path, manifest, pages)
+    return pages
+
+
+def manifest_path_from_args(root: Path, args: argparse.Namespace) -> Path:
+    if args.manifest:
+        return resolve_under_root(root, args.manifest)
+    work_id = validate_work_id(args.work_id)
+    return resolve_under_root(root, Path("data_processed") / "manga" / work_id / "work_manifest.json")
+
+
+def update_manifest_after_page_extraction(manifest_path: Path, manifest: JsonObject, pages: list[JsonObject]) -> None:
+    extracted_at = datetime.now(UTC).isoformat()
+    manifest["page_count"] = len(pages)
+    manifest["pages_extracted_at"] = extracted_at
+    manifest["updated_at"] = extracted_at
+    write_manifest(manifest_path, manifest)
+
+
 def read_manifest(path: Path) -> JsonObject:
     import json
 
@@ -266,6 +299,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Overwrite characters.jsonl when --character values are supplied.",
     )
     init.set_defaults(func=handle_init_work)
+
+    extract = subparsers.add_parser("extract-pages", help="Normalize source pages into page images and manga_pages.jsonl.")
+    source_selector = extract.add_mutually_exclusive_group(required=True)
+    source_selector.add_argument("--work-id", help="Existing work id created with init-work.")
+    source_selector.add_argument("--manifest", help="Path to an existing work_manifest.json.")
+    extract.add_argument("--force", action="store_true", help="Overwrite existing page images and manga_pages.jsonl.")
+    extract.add_argument("--dpi", type=int, default=200, help="PDF render DPI when using pdftoppm.")
+    extract.add_argument("--pdftoppm", help="Optional path to pdftoppm for PDF sources.")
+    extract.set_defaults(func=handle_extract_pages)
     return parser
 
 
@@ -279,15 +321,22 @@ def handle_init_work(args: argparse.Namespace) -> None:
     print(f"characters: {manifest['paths']['characters']}")
 
 
+def handle_extract_pages(args: argparse.Namespace) -> None:
+    pages = extract_work_pages(args)
+    print("Extracted manga pages")
+    print(f"page_count: {len(pages)}")
+    if pages:
+        print(f"first_page: {pages[0]['image_path']}")
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     try:
         args.func(args)
-    except (FileExistsError, FileNotFoundError, PermissionError, ValueError) as exc:
+    except (FileExistsError, FileNotFoundError, PermissionError, RuntimeError, ValueError) as exc:
         raise SystemExit(f"error: {exc}") from None
 
 
 if __name__ == "__main__":
     main()
-

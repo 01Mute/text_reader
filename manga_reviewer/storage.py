@@ -20,6 +20,10 @@ class ReviewConfig:
     characters_path: Path | None
     verified_path: Path
 
+    @property
+    def character_positions_path(self) -> Path:
+        return self.candidates_path.parent / "manga_character_positions.jsonl"
+
     @classmethod
     def from_paths(
         cls,
@@ -156,6 +160,7 @@ class MangaReviewStore:
     def load_project(self) -> JsonObject:
         pages = read_jsonl(self.config.pages_path)
         characters = read_json_or_jsonl(self.config.characters_path)
+        character_positions = read_jsonl(self.config.character_positions_path)
         candidates = normalized_dialogues(read_jsonl(self.config.candidates_path))
         verified = normalized_dialogues(read_jsonl(self.config.verified_path))
         verified_by_id = {str(row["dialogue_id"]): row for row in verified}
@@ -179,11 +184,13 @@ class MangaReviewStore:
         return {
             "pages": pages,
             "characters": characters,
+            "character_positions": character_positions,
             "dialogues": sort_dialogues(dialogues),
             "paths": {
                 "pages": str(self.config.pages_path.relative_to(self.config.root)),
                 "candidates": str(self.config.candidates_path.relative_to(self.config.root)),
                 "characters": str(self.config.characters_path.relative_to(self.config.root)) if self.config.characters_path else None,
+                "character_positions": str(self.config.character_positions_path.relative_to(self.config.root)),
                 "verified": str(self.config.verified_path.relative_to(self.config.root)),
             },
         }
@@ -234,6 +241,269 @@ class MangaReviewStore:
         write_jsonl_atomic(self.config.verified_path, sorted_rows)
         return updated
 
+    def create_dialogue(self, payload: JsonObject) -> JsonObject:
+        project = self.load_project()
+        page_id = str(payload.get("page_id") or "")
+        if not page_id:
+            raise ValueError("page_id is required")
+        if page_id not in {str(page.get("page_id")) for page in project["pages"]}:
+            raise ValueError(f"unknown page_id: {page_id}")
+
+        bbox = payload.get("bbox")
+        if not isinstance(bbox, dict):
+            raise ValueError("bbox is required")
+        clean_bbox = normalize_bbox(bbox)
+        if clean_bbox["w"] <= 0 or clean_bbox["h"] <= 0:
+            raise ValueError("bbox width and height must be positive")
+
+        candidates = normalized_dialogues(read_jsonl(self.config.candidates_path))
+        next_index = len(candidates) + 1
+        next_order = next_reading_order(candidates, page_id)
+        row: JsonObject = {
+            "dialogue_id": next_dialogue_id(candidates, next_index),
+            "page_id": page_id,
+            "panel_id": payload.get("panel_id") or "panel_000001",
+            "bubble_id": next_bubble_id(candidates, next_index),
+            "reading_order": next_order,
+            "bbox": clean_bbox,
+            "tail_tip": normalize_point(payload["tail_tip"]) if isinstance(payload.get("tail_tip"), dict) else None,
+            "ocr_text": str(payload.get("ocr_text") or ""),
+            "ocr_confidence": payload.get("ocr_confidence"),
+            "text_type": payload.get("text_type") or "dialogue",
+            "speaker_predicted": payload.get("speaker_predicted"),
+            "speaker_candidates": payload.get("speaker_candidates") or [],
+            "speaker_verified": None,
+            "review_status": payload.get("review_status") or "needs_review",
+            "source": payload.get("source") or "manual_gui",
+        }
+
+        candidates.append(row)
+        write_jsonl_atomic(self.config.candidates_path, sort_dialogues(candidates))
+        return row
+
+    def create_character(self, payload: JsonObject) -> JsonObject:
+        if self.config.characters_path is None:
+            raise ValueError("characters path is not configured")
+
+        characters = read_json_or_jsonl(self.config.characters_path)
+        next_index = len(characters) + 1
+        display_name = str(payload.get("display_name") or "").strip() or next_character_display_name(characters, next_index)
+        row: JsonObject = {
+            "character_id": next_character_id(characters, next_index),
+            "display_name": display_name,
+            "aliases": payload.get("aliases") if isinstance(payload.get("aliases"), list) else [],
+            "profile_status": payload.get("profile_status") or "draft",
+        }
+        characters.append(row)
+        write_jsonl_atomic(self.config.characters_path, characters)
+        return row
+
+    def update_character(self, character_id: str, payload: JsonObject) -> JsonObject:
+        if self.config.characters_path is None:
+            raise ValueError("characters path is not configured")
+
+        characters = read_json_or_jsonl(self.config.characters_path)
+        updated: JsonObject | None = None
+        for character in characters:
+            if str(character.get("character_id")) != str(character_id):
+                continue
+            display_name = str(payload.get("display_name") or "").strip()
+            if display_name:
+                character["display_name"] = display_name
+            aliases = payload.get("aliases")
+            if isinstance(aliases, list):
+                character["aliases"] = [str(alias) for alias in aliases if str(alias).strip()]
+            updated = character
+            break
+
+        if updated is None:
+            raise KeyError(character_id)
+        write_jsonl_atomic(self.config.characters_path, characters)
+        return updated
+
+    def create_character_position(self, payload: JsonObject) -> JsonObject:
+        project = self.load_project()
+        page_id = str(payload.get("page_id") or "")
+        character_id = str(payload.get("character_id") or "")
+        if not page_id:
+            raise ValueError("page_id is required")
+        if not character_id:
+            raise ValueError("character_id is required")
+        if page_id not in {str(page.get("page_id")) for page in project["pages"]}:
+            raise ValueError(f"unknown page_id: {page_id}")
+        if character_id not in {str(character.get("character_id")) for character in project["characters"]}:
+            raise ValueError(f"unknown character_id: {character_id}")
+
+        point = payload.get("point")
+        if not isinstance(point, dict):
+            raise ValueError("point is required")
+        x = max(0, int(round(float(point.get("x", 0)))))
+        y = max(0, int(round(float(point.get("y", 0)))))
+        positions = read_jsonl(self.config.character_positions_path)
+        next_index = len(positions) + 1
+        row: JsonObject = {
+            "position_id": next_sequential_id(positions, "position_id", "charpos", next_index),
+            "page_id": page_id,
+            "character_id": character_id,
+            "point": {"x": x, "y": y},
+            "source": payload.get("source") or "manual_gui",
+            "confidence": payload.get("confidence") or 1.0,
+        }
+        positions.append(row)
+        write_jsonl_atomic(self.config.character_positions_path, positions)
+        return row
+
+    def infer_speakers(self, page_id: str | None = None) -> list[JsonObject]:
+        candidates = normalized_dialogues(read_jsonl(self.config.candidates_path))
+        positions = read_jsonl(self.config.character_positions_path)
+        pages = {str(page.get("page_id")): page for page in read_jsonl(self.config.pages_path)}
+        positions_by_page: dict[str, list[JsonObject]] = {}
+        for position in positions:
+            positions_by_page.setdefault(str(position.get("page_id")), []).append(position)
+
+        updated: list[JsonObject] = []
+        for row in candidates:
+            row_page_id = str(row.get("page_id"))
+            if page_id and row_page_id != page_id:
+                updated.append(row)
+                continue
+            if row.get("speaker_verified"):
+                updated.append(row)
+                continue
+            page_positions = positions_by_page.get(row_page_id, [])
+            if not page_positions or not isinstance(row.get("bbox"), dict):
+                updated.append(row)
+                continue
+            speaker_candidates = infer_speaker_candidates(row, page_positions, pages.get(row_page_id))
+            if speaker_candidates:
+                row["speaker_candidates"] = speaker_candidates
+                row["speaker_predicted"] = speaker_candidates[0]["character_id"]
+                row["speaker_confidence"] = speaker_candidates[0]["confidence"]
+            updated.append(row)
+
+        write_jsonl_atomic(self.config.candidates_path, sort_dialogues(updated))
+        return updated
+
+
+def normalize_bbox(bbox: JsonObject) -> JsonObject:
+    return {
+        "x": max(0, int(round(float(bbox.get("x", 0))))),
+        "y": max(0, int(round(float(bbox.get("y", 0))))),
+        "w": max(0, int(round(float(bbox.get("w", 0))))),
+        "h": max(0, int(round(float(bbox.get("h", 0))))),
+    }
+
+
+def normalize_point(point: JsonObject) -> JsonObject:
+    return {
+        "x": max(0, int(round(float(point.get("x", 0))))),
+        "y": max(0, int(round(float(point.get("y", 0))))),
+    }
+
+
+def next_dialogue_id(rows: list[JsonObject], fallback_index: int) -> str:
+    return next_sequential_id(rows, "dialogue_id", "dlg", fallback_index)
+
+
+def next_bubble_id(rows: list[JsonObject], fallback_index: int) -> str:
+    return next_sequential_id(rows, "bubble_id", "bubble", fallback_index)
+
+
+def next_sequential_id(rows: list[JsonObject], field: str, prefix: str, fallback_index: int) -> str:
+    highest = 0
+    pattern = f"{prefix}_"
+    for row in rows:
+        value = str(row.get(field) or "")
+        if value.startswith(pattern):
+            try:
+                highest = max(highest, int(value.removeprefix(pattern)))
+            except ValueError:
+                continue
+    return f"{prefix}_{max(highest + 1, fallback_index):06d}"
+
+
+def next_reading_order(rows: list[JsonObject], page_id: str) -> int:
+    orders = [
+        int(row["reading_order"])
+        for row in rows
+        if str(row.get("page_id")) == page_id and isinstance(row.get("reading_order"), int)
+    ]
+    return max(orders, default=0) + 1
+
+
+def next_character_display_name(rows: list[JsonObject], fallback_index: int) -> str:
+    highest = 0
+    for row in rows:
+        name = str(row.get("display_name") or "")
+        if name.startswith("캐릭터 "):
+            try:
+                highest = max(highest, int(name.removeprefix("캐릭터 ").strip()))
+            except ValueError:
+                continue
+        elif name.startswith("캐릭터"):
+            try:
+                highest = max(highest, int(name.removeprefix("캐릭터").strip()))
+            except ValueError:
+                continue
+    return f"캐릭터 {max(highest + 1, fallback_index)}"
+
+
+def next_character_id(rows: list[JsonObject], fallback_index: int) -> str:
+    highest = 0
+    for row in rows:
+        value = str(row.get("character_id") or "")
+        if value.startswith("character_"):
+            try:
+                highest = max(highest, int(value.removeprefix("character_")))
+            except ValueError:
+                continue
+    return f"character_{max(highest + 1, fallback_index):03d}"
+
+
+def infer_speaker_candidates(dialogue: JsonObject, positions: list[JsonObject], page: JsonObject | None) -> list[JsonObject]:
+    bbox = normalize_bbox(dialogue["bbox"])
+    bubble_center = (bbox["x"] + bbox["w"] / 2, bbox["y"] + bbox["h"] / 2)
+    tail_tip = dialogue.get("tail_tip") if isinstance(dialogue.get("tail_tip"), dict) else None
+    origin = (
+        float(tail_tip.get("x", bubble_center[0])),
+        float(tail_tip.get("y", bubble_center[1])),
+    ) if tail_tip else bubble_center
+    page_width = float((page or {}).get("width") or 1)
+    page_height = float((page or {}).get("height") or 1)
+    page_diag = max(1.0, (page_width**2 + page_height**2) ** 0.5)
+
+    candidates: list[JsonObject] = []
+    for position in positions:
+        point = position.get("point")
+        if not isinstance(point, dict):
+            continue
+        character_point = (float(point.get("x", 0)), float(point.get("y", 0)))
+        dx = character_point[0] - origin[0]
+        dy = character_point[1] - origin[1]
+        distance = (dx**2 + dy**2) ** 0.5
+        distance_score = max(0.0, 1.0 - distance / (page_diag * 0.45))
+        side = vector_side(dx, dy)
+        confidence = round(min(0.95, max(0.05, distance_score)), 3)
+        candidates.append(
+            {
+                "character_id": position.get("character_id"),
+                "confidence": confidence,
+                "evidence": [("tail_tip_to_character" if tail_tip else "nearest_character_position"), f"bubble_to_character_{side}"],
+                "character_position_id": position.get("position_id"),
+                "distance": round(distance, 1),
+                "direction": side,
+            }
+        )
+
+    candidates.sort(key=lambda item: (-float(item["confidence"]), float(item["distance"])))
+    return candidates[:3]
+
+
+def vector_side(dx: float, dy: float) -> str:
+    if abs(dx) > abs(dy):
+        return "right" if dx > 0 else "left"
+    return "below" if dy > 0 else "above"
+
 
 def summarize_by_character(project: JsonObject, include_unreviewed: bool = False) -> list[JsonObject]:
     characters = {str(row.get("character_id")): row for row in project.get("characters", []) if row.get("character_id")}
@@ -261,4 +531,3 @@ def summarize_by_character(project: JsonObject, include_unreviewed: bool = False
             }
         )
     return output
-

@@ -39,6 +39,15 @@
             검색
             <input id="searchBox" type="search" placeholder="대사, 캐릭터, ID" />
           </label>
+          <button id="autoDetectButton" type="button">자동 후보 탐지</button>
+          <label>
+            위치 표시할 캐릭터
+            <select id="characterMarkerSelect"></select>
+          </label>
+          <button id="addCharacterButton" type="button">새 캐릭터 그룹 추가</button>
+          <button id="addCharacterPositionButton" type="button">캐릭터 위치 표시</button>
+          <button id="inferSpeakersButton" type="button">화자 자동 추정</button>
+          <button id="addCandidateButton" type="button">말풍선 후보 추가</button>
         </section>
         <section id="dialogueList" class="dialogueList" aria-label="대사 후보 목록"></section>
       </aside>
@@ -110,6 +119,15 @@
         <section class="characterExport">
           <h2>캐릭터별 대사</h2>
           <label>
+            라벨 변경
+            <select id="characterRenameSelect"></select>
+          </label>
+          <label>
+            캐릭터 이름
+            <input id="characterNameInput" type="text" placeholder="예: 프리렌" />
+          </label>
+          <button id="renameCharacterButton" type="button">이름 변경</button>
+          <label>
             보기
             <select id="characterFilter"></select>
           </label>
@@ -122,4 +140,3 @@
     <script src="/static/app.js"></script>
   </body>
 </html>
-

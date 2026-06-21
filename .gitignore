@@ -12,6 +12,7 @@ data_processed/
 datasets/
 exports/
 examples/manga_review_demo/manga_dialogues_verified.jsonl
+docs/
 *.epub
 *.pdf
 *.cbz

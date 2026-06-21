@@ -30,10 +30,37 @@ data_processed/manga/works.jsonl
 characters/work_001/characters.jsonl
 ```
 
+페이지 이미지 정규화:
+
+```powershell
+python -m manga_reviewer.ingest extract-pages --work-id work_001
+```
+
+이 명령은 입력 파일을 페이지 단위 이미지로 정리하고 `manga_pages.jsonl`을 만듭니다.
+
+```text
+data_processed/manga/work_001/pages/page_000001.png
+data_processed/manga/work_001/manga_pages.jsonl
+```
+
+PDF 입력은 Poppler의 `pdftoppm`이 필요합니다. PATH에 없다면 경로를 직접 넘깁니다.
+
+```powershell
+python -m manga_reviewer.ingest extract-pages `
+  --work-id work_001 `
+  --pdftoppm "C:\path\to\pdftoppm.exe"
+```
+
 데모 데이터로 실행:
 
 ```powershell
 python -m manga_reviewer.server --demo
+```
+
+내 작업물로 실행:
+
+```powershell
+python -m manga_reviewer.server --work-id work_001
 ```
 
 브라우저에서 다음 주소를 엽니다.
